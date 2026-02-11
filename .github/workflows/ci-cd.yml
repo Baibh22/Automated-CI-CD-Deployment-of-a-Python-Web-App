@@ -1,0 +1,117 @@
+name: ci-cd
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/fastapi-cicd
+
+jobs:
+  test-build-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: pytest
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+
+      - name: Deploy to EC2
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            APP_NAME=fastapi-cicd
+            IMAGE=${{ env.IMAGE_NAME }}:${{ github.sha }}
+            BASE_DIR=/opt/fastapi-cicd
+            ACTIVE_FILE=$BASE_DIR/active_color
+            PREV_IMAGE_FILE=$BASE_DIR/previous_image
+            mkdir -p $BASE_DIR
+            docker pull $IMAGE
+            CURRENT_COLOR=blue
+            if [ -f $ACTIVE_FILE ]; then
+              CURRENT_COLOR=$(cat $ACTIVE_FILE)
+            fi
+            if [ "$CURRENT_COLOR" = "blue" ]; then
+              NEW_COLOR=green
+            else
+              NEW_COLOR=blue
+            fi
+            NEW_PORT=8001
+            CURRENT_CONTAINER=${APP_NAME}-${CURRENT_COLOR}
+            if docker ps -a --format '{{.Names}}' | grep -qx $CURRENT_CONTAINER; then
+              PREVIOUS_IMAGE=$(docker inspect --format '{{.Config.Image}}' $CURRENT_CONTAINER || true)
+              if [ -n "${PREVIOUS_IMAGE:-}" ]; then
+                echo $PREVIOUS_IMAGE > $PREV_IMAGE_FILE
+              fi
+            fi
+            docker rm -f ${APP_NAME}-${NEW_COLOR} 2>/dev/null || true
+            docker run -d --name ${APP_NAME}-${NEW_COLOR} -p ${NEW_PORT}:8000 --restart unless-stopped -e APP_ENVIRONMENT=production -e APP_LOG_LEVEL=INFO $IMAGE
+            HEALTHY=false
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS http://127.0.0.1:${NEW_PORT}/health >/dev/null; then
+                HEALTHY=true
+                break
+              fi
+              sleep 3
+            done
+            if [ "${HEALTHY:-}" != "true" ]; then
+              docker logs ${APP_NAME}-${NEW_COLOR} || true
+              docker rm -f ${APP_NAME}-${NEW_COLOR} || true
+              exit 1
+            fi
+            docker rm -f ${APP_NAME}-${CURRENT_COLOR} 2>/dev/null || true
+            docker rm -f ${APP_NAME}-${NEW_COLOR} 2>/dev/null || true
+            docker run -d --name ${APP_NAME}-${NEW_COLOR} -p 8000:8000 --restart unless-stopped -e APP_ENVIRONMENT=production -e APP_LOG_LEVEL=INFO $IMAGE
+            HEALTHY=false
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS http://127.0.0.1:8000/health >/dev/null; then
+                HEALTHY=true
+                break
+              fi
+              sleep 3
+            done
+            if [ "${HEALTHY:-}" != "true" ]; then
+              docker logs ${APP_NAME}-${NEW_COLOR} || true
+              docker rm -f ${APP_NAME}-${NEW_COLOR} || true
+              if [ -f $PREV_IMAGE_FILE ]; then
+                ROLLBACK_IMAGE=$(cat $PREV_IMAGE_FILE)
+                if [ -n "${ROLLBACK_IMAGE:-}" ]; then
+                  docker run -d --name ${APP_NAME}-${CURRENT_COLOR} -p 8000:8000 --restart unless-stopped -e APP_ENVIRONMENT=production -e APP_LOG_LEVEL=INFO $ROLLBACK_IMAGE
+                fi
+              fi
+              exit 1
+            fi
+            echo $NEW_COLOR > $ACTIVE_FILE
