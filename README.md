@@ -1,7 +1,7 @@
 # FastAPI CI/CD on AWS EC2
 
 ## Overview
-Production-grade CI/CD pipeline that builds, tests, containerizes, and deploys a FastAPI service to AWS EC2 using GitHub Actions and Docker Hub.
+Production-ready CI/CD pipeline that builds, tests, containerizes, and deploys a FastAPI service to AWS EC2 using GitHub Actions and Docker Hub.
 
 ## Architecture
 ```
@@ -18,7 +18,7 @@ GitHub Actions
            fastapi-cicd
 ```
 
-## Folder Structure
+## Project Structure
 ```
 .
 ├── app
@@ -44,16 +44,14 @@ Endpoints:
 - GET /
 - GET /health
 
-Environment-based configuration:
+Environment configuration (APP_ prefix):
 - APP_APP_NAME
 - APP_ENVIRONMENT
 - APP_LOG_LEVEL
 - APP_HOST
 - APP_PORT
 
-Logging is configured to stdout with structured timestamps and levels.
-
-## Local Run
+## Local Development
 ```
 python -m venv .venv
 source .venv/bin/activate
@@ -61,7 +59,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-## Docker Run
+## Docker
 ```
 docker build -t fastapi-cicd:local .
 docker run -p 8000:8000 -e APP_ENVIRONMENT=local -e APP_LOG_LEVEL=INFO fastapi-cicd:local
@@ -70,8 +68,8 @@ docker run -p 8000:8000 -e APP_ENVIRONMENT=local -e APP_LOG_LEVEL=INFO fastapi-c
 ## CI/CD Workflow
 The GitHub Actions workflow:
 - Runs pytest
-- Builds and pushes a Docker image tagged with the commit SHA and latest
-- Deploys to EC2 via SSH
+- Builds and pushes a Docker image tagged with commit SHA and latest
+- Deploys to EC2 via SSH with health checks and rollback
 
 Secrets required:
 - DOCKERHUB_USERNAME
@@ -108,41 +106,9 @@ sudo usermod -aG docker $USER
 ```
 5. Reconnect SSH session so group changes apply
 
-## Optional Nginx Reverse Proxy
-If you want port 80 public exposure:
-```
-sudo apt-get install -y nginx
-```
-Example Nginx config:
-```
-server {
-    listen 80;
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    }
-}
-```
-
-## Basic Monitoring
-- Enable CloudWatch metrics and logs with the Amazon CloudWatch Agent
-```
-sudo apt-get install -y amazon-cloudwatch-agent
-sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-config-wizard
-sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a start
-```
-- Container health: Docker healthcheck runs every 30s and the pipeline verifies /health
-
 ## Deployment Commands (Manual)
 ```
 docker pull <dockerhub-username>/fastapi-cicd:<commit-sha>
 docker rm -f fastapi-cicd || true
 docker run -d --name fastapi-cicd -p 8000:8000 --restart unless-stopped -e APP_ENVIRONMENT=production -e APP_LOG_LEVEL=INFO <dockerhub-username>/fastapi-cicd:<commit-sha>
 ```
-
-## Metrics to Mention in Interviews
-- Reduced deployment time from manual release to automated pipeline with one-click deployments
-- Improved reliability with automated health checks and rollback on failure
-- Standardized delivery with consistent Docker builds across environments
